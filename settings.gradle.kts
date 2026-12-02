@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "J2MEMultiBox"
-include(":app", ":dexlib", ":j2me-core")
+include(":app", ":dexlib", ":j2me-core", ":screenafk")
