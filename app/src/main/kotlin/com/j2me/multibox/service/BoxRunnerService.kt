@@ -1,10 +1,13 @@
 package com.j2me.multibox.service
 
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -34,6 +37,7 @@ abstract class BoxRunnerService : Service() {
         const val ACTION_START_BOX = "com.j2me.multibox.ACTION_START_BOX"
         const val ACTION_STOP_BOX = "com.j2me.multibox.ACTION_STOP_BOX"
         const val ACTION_STATUS_BROADCAST = "com.j2me.multibox.BOX_STATUS"
+        const val ACTION_REQUEST_STATUS_SYNC = "com.j2me.multibox.REQUEST_STATUS_SYNC"
         const val EXTRA_BOX_ID = "extra_box_id"
         const val EXTRA_BOX_NAME = "extra_box_name"
         const val EXTRA_JAR_PATH = "extra_jar_path"
@@ -47,6 +51,9 @@ abstract class BoxRunnerService : Service() {
             internal set
         @Volatile
         var currentBoxId: String? = null
+            internal set
+        @Volatile
+        var activeService: BoxRunnerService? = null
             internal set
 
         fun serviceClassForSlot(slot: Int): Class<out BoxRunnerService> = when (slot) {
@@ -66,6 +73,32 @@ abstract class BoxRunnerService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var slot: Int = 1
+    @Volatile
+    private var currentBoxName: String = ""
+    @Volatile
+    private var currentStatus: BoxStatus = BoxStatus.OFFLINE
+
+    private val syncReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_REQUEST_STATUS_SYNC) return
+            val activeId = currentBoxId ?: return
+            if (currentStatus != BoxStatus.OFFLINE) {
+                broadcastStatus(activeId, currentStatus)
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        activeService = this
+        val filter = IntentFilter(ACTION_REQUEST_STATUS_SYNC)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(syncReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(syncReceiver, filter)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -80,8 +113,14 @@ abstract class BoxRunnerService : Service() {
                 val boxName = intent.getStringExtra(EXTRA_BOX_NAME) ?: boxId
                 val jarPath = intent.getStringExtra(EXTRA_JAR_PATH) ?: return START_NOT_STICKY
                 slot = intent.getIntExtra(EXTRA_SLOT, 1)
+                currentBoxName = boxName
 
-                startForegroundWithNotification(boxId, boxName, "Running in background")
+                if (currentBoxId == boxId && currentEngine != null && currentStatus != BoxStatus.OFFLINE) {
+                    broadcastStatus(boxId, currentStatus)
+                    return START_STICKY
+                }
+
+                startForegroundWithNotification(boxId, boxName, "Đang treo ngầm")
                 acquireLocks()
                 bootEngine(boxId, boxName, jarPath)
             }
@@ -89,7 +128,17 @@ abstract class BoxRunnerService : Service() {
         return START_STICKY
     }
 
-    private fun startForegroundWithNotification(boxId: String, boxName: String, contentText: String) {
+    fun updateForegroundState(isForeground: Boolean) {
+        val boxId = currentBoxId ?: return
+        val newStatus = if (isForeground) BoxStatus.ONLINE_FOREGROUND else BoxStatus.ONLINE_HEADLESS
+        currentStatus = newStatus
+        val label = if (isForeground) "Đang mở trên màn hình" else "Đang treo ngầm"
+        val nm = getSystemService(NotificationManager::class.java)
+        nm?.notify(1000 + slot, buildForegroundNotification(boxId, currentBoxName.ifBlank { boxId }, label))
+        broadcastStatus(boxId, newStatus)
+    }
+
+    private fun buildForegroundNotification(boxId: String, boxName: String, contentText: String): Notification {
         val openIntent = Intent(this, BoxActivity.activityClassForSlot(slot)).apply {
             putExtra(EXTRA_BOX_ID, boxId)
             putExtra(EXTRA_BOX_NAME, boxName)
@@ -100,13 +149,17 @@ abstract class BoxRunnerService : Service() {
             this, slot, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification: Notification = NotificationCompat.Builder(this, MultiBoxApp.CHANNEL_BOX_RUNNER)
+        return NotificationCompat.Builder(this, MultiBoxApp.CHANNEL_BOX_RUNNER)
             .setContentTitle("Box: $boxName")
             .setContentText(contentText)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setOngoing(true)
             .setContentIntent(pendingIntent)
             .build()
+    }
+
+    private fun startForegroundWithNotification(boxId: String, boxName: String, contentText: String) {
+        val notification = buildForegroundNotification(boxId, boxName, contentText)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(1000 + slot, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -163,9 +216,13 @@ abstract class BoxRunnerService : Service() {
         }
 
         scope.launch {
+            currentStatus = BoxStatus.STARTING
             broadcastStatus(boxId, BoxStatus.STARTING)
             engine.startMidlet()
-            broadcastStatus(boxId, BoxStatus.ONLINE_HEADLESS)
+            if (currentStatus == BoxStatus.STARTING) {
+                currentStatus = BoxStatus.ONLINE_HEADLESS
+            }
+            broadcastStatus(boxId, currentStatus)
         }
     }
 
@@ -207,6 +264,7 @@ abstract class BoxRunnerService : Service() {
     }
 
     private fun stopBoxAndSelf() {
+        currentStatus = BoxStatus.OFFLINE
         currentBoxId?.let { broadcastStatus(it, BoxStatus.OFFLINE) }
         currentEngine?.stopMidlet()
         currentEngine = null
@@ -218,6 +276,11 @@ abstract class BoxRunnerService : Service() {
     }
 
     override fun onDestroy() {
+        currentStatus = BoxStatus.OFFLINE
+        if (activeService === this) {
+            activeService = null
+        }
+        runCatching { unregisterReceiver(syncReceiver) }
         currentEngine?.stopMidlet()
         currentEngine = null
         currentBoxId = null

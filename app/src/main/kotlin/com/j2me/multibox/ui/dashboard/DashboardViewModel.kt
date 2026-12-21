@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.UUID
 
 data class BoxUiItem(
@@ -52,6 +54,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     val errorMessage: StateFlow<String?> = _errorMessage
     private val _loadingMessage = MutableStateFlow<String?>(null)
     val loadingMessage: StateFlow<String?> = _loadingMessage
+    private val _batteryOptimizationIgnored = MutableStateFlow(true)
+    val batteryOptimizationIgnored: StateFlow<Boolean> = _batteryOptimizationIgnored
 
     val games: StateFlow<List<GameEntity>> = db.gameDao().observeGames()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -89,6 +93,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
             if (status == BoxStatus.OFFLINE) {
                 slotManager.releaseSlot(boxId)
+            } else if (slot in 1..8) {
+                slotManager.restoreSlot(boxId, slot)
             }
 
             runtimeMap.value = runtimeMap.value.toMutableMap().apply {
@@ -105,6 +111,22 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             @Suppress("UnspecifiedRegisterReceiverFlag")
             application.registerReceiver(statusReceiver, filter)
         }
+        refreshBatteryOptimizationState()
+        requestStatusSync()
+    }
+
+    fun requestStatusSync() {
+        val ctx = getApplication<Application>()
+        val syncIntent = Intent(BoxRunnerService.ACTION_REQUEST_STATUS_SYNC).apply {
+            setPackage(ctx.packageName)
+        }
+        ctx.sendBroadcast(syncIntent)
+    }
+
+    fun refreshBatteryOptimizationState() {
+        val ctx = getApplication<Application>()
+        val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        _batteryOptimizationIgnored.value = pm?.isIgnoringBatteryOptimizations(ctx.packageName) ?: true
     }
 
     fun importJar(uri: Uri, title: String) {
@@ -153,7 +175,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 storage.deleteBoxSandbox(item.box.boxId)
             }
             db.gameDao().deleteGame(game.gameId)
-            runCatching { java.io.File(game.jarPath).delete() }
+            runCatching { File(game.jarPath).delete() }
         }
     }
 
@@ -169,6 +191,38 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     note = note
                 )
             )
+        }
+    }
+
+    fun cloneBox(sourceBox: BoxEntity, count: Int) {
+        val safeCount = count.coerceIn(1, 7)
+        viewModelScope.launch(Dispatchers.IO) {
+            val sourceConfig = storage.loadConfig(sourceBox.boxId)
+            val sourceProfileConfig = File(
+                storage.getBoxPaths(sourceBox.boxId).boxRoot,
+                "configs/${sourceBox.boxId}/config.json"
+            )
+            val existingCount = boxItems.value.size
+            for (i in 1..safeCount) {
+                val newBoxId = "box_${UUID.randomUUID().toString().take(8)}"
+                val newPaths = storage.createBoxSandbox(newBoxId)
+                storage.saveConfig(newBoxId, sourceConfig)
+                if (sourceProfileConfig.exists()) {
+                    val targetProfileDir = File(newPaths.boxRoot, "configs/$newBoxId")
+                    targetProfileDir.mkdirs()
+                    runCatching {
+                        sourceProfileConfig.copyTo(File(targetProfileDir, "config.json"), overwrite = true)
+                    }
+                }
+                db.boxDao().upsertBox(
+                    BoxEntity(
+                        boxId = newBoxId,
+                        name = "${sourceBox.name} #${existingCount + i}",
+                        gameId = sourceBox.gameId,
+                        note = sourceBox.note
+                    )
+                )
+            }
         }
     }
 
@@ -202,7 +256,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             try {
                 // Ensure .jar -> .dex conversion completes before launching BoxActivity
                 val rmsDir = storage.getRmsDir(item.box.boxId)
-                val convertedDir = java.io.File(storage.getBoxPaths(item.box.boxId).boxRoot, "converted/${item.box.boxId}")
+                val convertedDir = File(storage.getBoxPaths(item.box.boxId).boxRoot, "converted/${item.box.boxId}")
                 com.j2me.multibox.emulator.J2meEngineAdapter(
                     boxId = item.box.boxId,
                     jarPath = item.jarPath,
@@ -212,28 +266,28 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
                 kotlinx.coroutines.withContext(Dispatchers.Main) {
                     if (existingSlot == null || item.runtime?.status == null || item.runtime.status == BoxStatus.OFFLINE) {
-                    val serviceIntent = Intent(ctx, BoxRunnerService.serviceClassForSlot(slot)).apply {
-                        action = BoxRunnerService.ACTION_START_BOX
+                        val serviceIntent = Intent(ctx, BoxRunnerService.serviceClassForSlot(slot)).apply {
+                            action = BoxRunnerService.ACTION_START_BOX
+                            putExtra(BoxRunnerService.EXTRA_BOX_ID, item.box.boxId)
+                            putExtra(BoxRunnerService.EXTRA_BOX_NAME, item.box.name)
+                            putExtra(BoxRunnerService.EXTRA_JAR_PATH, item.jarPath)
+                            putExtra(BoxRunnerService.EXTRA_SLOT, slot)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            ctx.startForegroundService(serviceIntent)
+                        } else {
+                            ctx.startService(serviceIntent)
+                        }
+                    }
+
+                    val activityIntent = Intent(ctx, BoxActivity.activityClassForSlot(slot)).apply {
                         putExtra(BoxRunnerService.EXTRA_BOX_ID, item.box.boxId)
                         putExtra(BoxRunnerService.EXTRA_BOX_NAME, item.box.name)
                         putExtra(BoxRunnerService.EXTRA_JAR_PATH, item.jarPath)
                         putExtra(BoxRunnerService.EXTRA_SLOT, slot)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        ctx.startForegroundService(serviceIntent)
-                    } else {
-                        ctx.startService(serviceIntent)
-                    }
-                }
-
-                val activityIntent = Intent(ctx, BoxActivity.activityClassForSlot(slot)).apply {
-                    putExtra(BoxRunnerService.EXTRA_BOX_ID, item.box.boxId)
-                    putExtra(BoxRunnerService.EXTRA_BOX_NAME, item.box.name)
-                    putExtra(BoxRunnerService.EXTRA_JAR_PATH, item.jarPath)
-                    putExtra(BoxRunnerService.EXTRA_SLOT, slot)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                ctx.startActivity(activityIntent)
+                    ctx.startActivity(activityIntent)
                 }
             } catch (e: Throwable) {
                 slotManager.releaseSlot(item.box.boxId)

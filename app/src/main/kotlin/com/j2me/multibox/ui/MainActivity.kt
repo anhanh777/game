@@ -1,43 +1,32 @@
 package com.j2me.multibox.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.graphics.Color as AndroidColor
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import com.j2me.multibox.data.db.GameEntity
 import com.j2me.multibox.ui.accounts.AccountVaultScreen
 import com.j2me.multibox.ui.dashboard.BoxUiItem
 import com.j2me.multibox.ui.dashboard.DashboardScreen
 import com.j2me.multibox.ui.dashboard.DashboardViewModel
 import com.j2me.multibox.ui.macro.MacroEditorScreen
-
-private val GamingDarkColorScheme = darkColorScheme(
-    primary = Color(0xFF38BDF8),
-    onPrimary = Color(0xFF082F49),
-    secondary = Color(0xFF22C55E),
-    onSecondary = Color(0xFF052E16),
-    background = Color(0xFF0B1120),
-    onBackground = Color(0xFFF1F5F9),
-    surface = Color(0xFF1E293B),
-    onSurface = Color(0xFFF1F5F9),
-    surfaceVariant = Color(0xFF162032),
-    onSurfaceVariant = Color(0xFF94A3B8),
-    error = Color(0xFFEF4444)
-)
+import com.j2me.multibox.ui.theme.MinimalDarkTheme
 
 class MainActivity : ComponentActivity() {
 
@@ -46,8 +35,16 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        // Seamless Minimal Dark system bars
+        window.statusBarColor = AndroidColor.parseColor("#13161F")
+        window.navigationBarColor = AndroidColor.parseColor("#0F1117")
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
         setContent {
-            MaterialTheme(colorScheme = GamingDarkColorScheme) {
+            MinimalDarkTheme {
                 var selectedAccountBox by remember { mutableStateOf<BoxUiItem?>(null) }
                 var selectedMacroGame by remember { mutableStateOf<GameEntity?>(null) }
 
@@ -102,6 +99,7 @@ class MainActivity : ComponentActivity() {
                             },
                             onOpenAccountVault = { item -> selectedAccountBox = item },
                             onOpenMacroEditor = { game -> selectedMacroGame = game },
+                            onRequestIgnoreBatteryOptimization = { requestIgnoreBatteryOptimizations() },
                             onExitApp = {
                                 finishAffinity()
                                 android.os.Process.killProcess(android.os.Process.myPid())
@@ -109,6 +107,25 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refreshBatteryOptimizationState()
+        viewModel.requestStatusSync()
+    }
+
+    private fun requestIgnoreBatteryOptimizations() {
+        runCatching {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+        }.onFailure {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             }
         }
     }

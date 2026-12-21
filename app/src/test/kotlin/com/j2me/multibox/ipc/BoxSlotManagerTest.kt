@@ -36,4 +36,16 @@ class BoxSlotManagerTest {
         manager.releaseSlot("box-1")
         assertEquals(1, manager.allocateSlot("box-3"))
     }
+
+    @Test
+    fun test_restore_slot_syncs_running_service_after_process_recreate() {
+        val manager = BoxSlotManager(maxSlots = 8)
+        assertEquals(true, manager.restoreSlot("box-running", 5))
+        assertEquals(5, manager.getSlotForBox("box-running"))
+        // Restoring an out-of-range slot returns false
+        assertEquals(false, manager.restoreSlot("box-invalid", 9))
+        assertNull(manager.getSlotForBox("box-invalid"))
+        // Next allocation skips slot 5 cleanly
+        assertEquals(1, manager.allocateSlot("box-new"))
+    }
 }

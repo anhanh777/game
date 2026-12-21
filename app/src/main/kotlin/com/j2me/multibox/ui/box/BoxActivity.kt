@@ -4,11 +4,16 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -16,6 +21,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import com.j2me.multibox.service.BoxRunnerService
 import com.j2me.multibox.storage.BoxStorageManager
 import com.j2me.multibox.ui.MainActivity
@@ -51,6 +57,8 @@ abstract class BoxActivity : MicroActivity() {
     }
 
     private var boxId: String = "unknown"
+    private var keepScreenOnEnabled: Boolean = false
+    private var toolsExpanded: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         boxId = intent.getStringExtra(BoxRunnerService.EXTRA_BOX_ID)
@@ -86,36 +94,201 @@ abstract class BoxActivity : MicroActivity() {
         attachOverlayControls()
     }
 
+    override fun onResume() {
+        super.onResume()
+        BoxRunnerService.activeService?.updateForegroundState(true)
+    }
+
+    override fun onPause() {
+        BoxRunnerService.activeService?.updateForegroundState(false)
+        super.onPause()
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK &&
+            (event.flags and (KeyEvent.FLAG_LONG_PRESS or KeyEvent.FLAG_CANCELED)) == 0
+        ) {
+            minimizeToDashboard()
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        minimizeToDashboard()
+    }
+
+    private fun makePillDrawable(
+        bgColor: Int,
+        radiusDp: Float = 9f,
+        strokeColor: Int? = null
+    ): GradientDrawable {
+        val density = resources.displayMetrics.density
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusDp * density
+            setColor(bgColor)
+            if (strokeColor != null) {
+                setStroke((1 * density).toInt().coerceAtLeast(1), strokeColor)
+            }
+        }
+    }
+
+    private fun makeCompactButton(
+        label: String,
+        bgColor: Int,
+        strokeColor: Int? = null,
+        onClick: () -> Unit
+    ): Button {
+        val density = resources.displayMetrics.density
+        return Button(this).apply {
+            text = label
+            textSize = 11f
+            isAllCaps = false
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = (30 * density).toInt()
+            setTextColor(Color.rgb(243, 244, 246))
+            background = makePillDrawable(bgColor, radiusDp = 8f, strokeColor = strokeColor)
+            setPadding((10 * density).toInt(), (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
+            setOnClickListener { onClick() }
+        }
+    }
+
     private fun attachOverlayControls() {
         val root = window.decorView.findViewById<ViewGroup>(android.R.id.content) ?: return
+        val density = resources.displayMetrics.density
+        val glassBorder = Color.argb(170, 58, 66, 86)
+        val mutedSlate = Color.rgb(35, 40, 54)
+        val softIndigo = Color.rgb(99, 102, 241)
+        val softEmerald = Color.rgb(16, 185, 129)
+        val softAmber = Color.rgb(217, 119, 6)
+
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(Color.argb(175, 15, 23, 42))
-            setPadding(12, 6, 12, 6)
+            gravity = Gravity.CENTER_VERTICAL
+            background = makePillDrawable(
+                bgColor = Color.argb(215, 23, 26, 35),
+                radiusDp = 14f,
+                strokeColor = glassBorder
+            )
+            elevation = 6 * density
+            setPadding((6 * density).toInt(), (5 * density).toInt(), (6 * density).toInt(), (5 * density).toInt())
         }
 
-        val settingsBtn = Button(this).apply {
-            text = "Cỡ màn hình"
-            textSize = 12f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.rgb(56, 189, 248))
-            setOnClickListener { showScreenSettingsDialog() }
+        val btnMargin = {
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = (6 * density).toInt() }
         }
 
-        val minimizeBtn = Button(this).apply {
-            text = "Thu nhỏ"
-            textSize = 12f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.rgb(22, 163, 74))
-            setOnClickListener { minimizeToDashboard() }
+        // Subtle drag handle so user can move the floating pill away from game HUD
+        val dragHandle = TextView(this).apply {
+            text = "⋮⋮"
+            textSize = 13f
+            setTextColor(Color.rgb(156, 163, 175))
+            gravity = Gravity.CENTER
+            setPadding((4 * density).toInt(), (4 * density).toInt(), (6 * density).toInt(), (4 * density).toInt())
+            var downRawX = 0f
+            var downRawY = 0f
+            var startTransX = 0f
+            var startTransY = 0f
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downRawX = event.rawX
+                        downRawY = event.rawY
+                        startTransX = bar.translationX
+                        startTransY = bar.translationY
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = event.rawX - downRawX
+                        val dy = event.rawY - downRawY
+                        val maxLeft = -(root.width - bar.width - (20 * density)).coerceAtLeast(0f)
+                        val maxDown = (root.height - bar.height - (28 * density)).coerceAtLeast(0f)
+                        bar.translationX = (startTransX + dx).coerceIn(maxLeft, 0f)
+                        bar.translationY = (startTransY + dy).coerceIn(0f, maxDown)
+                        true
+                    }
+                    else -> false
+                }
+            }
         }
 
-        val btnMargin = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { rightMargin = 10 }
+        val extraToolsGroup = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = if (toolsExpanded) View.VISIBLE else View.GONE
+        }
 
-        bar.addView(settingsBtn, btnMargin)
+        val storage = BoxStorageManager(filesDir)
+        val isKeypadOn = storage.loadConfig(boxId).showVirtualKeypad
+
+        val keypadBtn = makeCompactButton(
+            label = if (isKeypadOn) "Phím: Bật" else "Phím: Tắt",
+            bgColor = if (isKeypadOn) softIndigo else mutedSlate,
+            strokeColor = glassBorder
+        ) {
+            toggleVirtualKeypadQuick()
+        }
+
+        lateinit var keepAwakeBtn: Button
+        keepAwakeBtn = makeCompactButton(
+            label = "Sáng: Tắt",
+            bgColor = mutedSlate,
+            strokeColor = glassBorder
+        ) {
+            keepScreenOnEnabled = !keepScreenOnEnabled
+            if (keepScreenOnEnabled) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                keepAwakeBtn.text = "Sáng: Bật"
+                keepAwakeBtn.background = makePillDrawable(softAmber, radiusDp = 8f)
+                Toast.makeText(this, "Đã bật giữ sáng màn hình", Toast.LENGTH_SHORT).show()
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                keepAwakeBtn.text = "Sáng: Tắt"
+                keepAwakeBtn.background = makePillDrawable(mutedSlate, radiusDp = 8f, strokeColor = glassBorder)
+                Toast.makeText(this, "Đã tắt giữ sáng màn hình", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        val settingsBtn = makeCompactButton(
+            label = "Màn hình",
+            bgColor = mutedSlate,
+            strokeColor = glassBorder
+        ) {
+            showScreenSettingsDialog()
+        }
+
+        extraToolsGroup.addView(keypadBtn, btnMargin())
+        extraToolsGroup.addView(keepAwakeBtn, btnMargin())
+        extraToolsGroup.addView(settingsBtn, btnMargin())
+
+        lateinit var expandBtn: Button
+        expandBtn = makeCompactButton(
+            label = "⚙",
+            bgColor = mutedSlate,
+            strokeColor = glassBorder
+        ) {
+            toolsExpanded = !toolsExpanded
+            extraToolsGroup.visibility = if (toolsExpanded) View.VISIBLE else View.GONE
+            expandBtn.text = if (toolsExpanded) "✕" else "⚙"
+        }
+
+        val minimizeBtn = makeCompactButton(
+            label = "Thu nhỏ",
+            bgColor = softEmerald
+        ) {
+            minimizeToDashboard()
+        }
+
+        bar.addView(dragHandle)
+        bar.addView(extraToolsGroup)
+        bar.addView(expandBtn, btnMargin())
         bar.addView(minimizeBtn)
 
         val params = FrameLayout.LayoutParams(
@@ -123,10 +296,27 @@ abstract class BoxActivity : MicroActivity() {
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.END
         ).apply {
-            topMargin = 24
-            rightMargin = 24
+            topMargin = (14 * density).toInt()
+            rightMargin = (10 * density).toInt()
         }
         root.addView(bar, params)
+    }
+
+    private fun toggleVirtualKeypadQuick() {
+        val storage = BoxStorageManager(filesDir)
+        val boxConfig = storage.loadConfig(boxId)
+        val newShowKeypad = !boxConfig.showVirtualKeypad
+        val updatedBoxConfig = boxConfig.copy(showVirtualKeypad = newShowKeypad)
+        storage.saveConfig(boxId, updatedBoxConfig)
+
+        val configDir = File(storage.getBoxPaths(boxId).boxRoot, "configs/$boxId")
+        val currentProfile = ProfilesManager.loadConfig(configDir) ?: ProfileModel(configDir)
+        currentProfile.dir = configDir
+        currentProfile.showKeyboard = newShowKeypad
+        ProfilesManager.saveConfig(currentProfile)
+
+        BoxRunnerService.currentEngine?.updateConfig(updatedBoxConfig)
+        recreate()
     }
 
     private fun showScreenSettingsDialog() {
@@ -290,6 +480,8 @@ abstract class BoxActivity : MicroActivity() {
             }
             engine.detachSurface()
         }
+
+        BoxRunnerService.activeService?.updateForegroundState(false)
 
         // Push this :box_N task to back, then bring MainActivity Dashboard to front
         moveTaskToBack(true)
