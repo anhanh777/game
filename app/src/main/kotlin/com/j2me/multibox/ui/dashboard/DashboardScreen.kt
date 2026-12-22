@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BatteryAlert
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.AlertDialog
@@ -86,12 +88,17 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.j2me.multibox.data.db.GameEntity
 import com.j2me.multibox.ipc.BoxStatus
+import com.j2me.multibox.service.AutoStopTimeCalculator
 import com.j2me.multibox.ui.theme.MinimalDarkTokens
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 
 private enum class BoxFilter { ALL, RUNNING, OFFLINE }
 
@@ -110,16 +117,31 @@ fun DashboardScreen(
     val errorMsg by viewModel.errorMessage.collectAsState()
     val loadingMsg by viewModel.loadingMessage.collectAsState()
     val batteryIgnored by viewModel.batteryOptimizationIgnored.collectAsState()
+    val globalStopAtMs by viewModel.globalStopAtMs.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    val uiScope = rememberCoroutineScope()
 
     var showCreateBoxDialog by remember { mutableStateOf(false) }
     var showGamesManagerDialog by remember { mutableStateOf(false) }
     var showExitConfirmDialog by remember { mutableStateOf(false) }
     var showStopAllDialog by remember { mutableStateOf(false) }
+    var showAutoStopDialog by remember { mutableStateOf(false) }
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var renamingBox by remember { mutableStateOf<BoxUiItem?>(null) }
     var stoppingBox by remember { mutableStateOf<BoxUiItem?>(null) }
     var deletingBox by remember { mutableStateOf<BoxUiItem?>(null) }
     var cloningBox by remember { mutableStateOf<BoxUiItem?>(null) }
+
+    LaunchedEffect(globalStopAtMs) {
+        while (globalStopAtMs != null) {
+            nowMs = System.currentTimeMillis()
+            if (nowMs >= (globalStopAtMs ?: 0L)) {
+                viewModel.refreshAutoStopTimer()
+                break
+            }
+            delay(15_000L)
+        }
+    }
 
     var selectedFilter by remember { mutableStateOf(BoxFilter.ALL) }
     var isGridView by remember { mutableStateOf(false) }
@@ -271,6 +293,9 @@ fun DashboardScreen(
                         activeCount = activeCount,
                         totalBoxes = boxes.size,
                         totalRamMb = totalRamMb,
+                        globalStopAtMs = globalStopAtMs,
+                        nowMs = nowMs,
+                        onOpenAutoStop = { showAutoStopDialog = true },
                         onStopAll = { showStopAllDialog = true }
                     )
                 }
@@ -518,6 +543,160 @@ fun DashboardScreen(
             },
             dismissButton = {
                 TextButton(onClick = { stoppingBox = null }) { Text("Hủy") }
+            }
+        )
+    }
+
+    if (showAutoStopDialog) {
+        var hourInput by remember { mutableStateOf("02") }
+        var minuteInput by remember { mutableStateOf("00") }
+
+        AlertDialog(
+            containerColor = MinimalDarkTokens.SurfaceElevated,
+            shape = RoundedCornerShape(18.dp),
+            onDismissRequest = { showAutoStopDialog = false },
+            title = { Text("Hẹn giờ tự tắt tất cả Box", fontWeight = FontWeight.SemiBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    globalStopAtMs?.let { stopAt ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0xFF231D13),
+                            border = BorderStroke(1.dp, MinimalDarkTokens.AccentWarning.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Đang hẹn tắt lúc ${AutoStopTimeCalculator.formatClockTime(stopAt)} (còn ${AutoStopTimeCalculator.formatRemaining(nowMs, stopAt)})",
+                                    fontSize = 12.sp,
+                                    color = MinimalDarkTokens.AccentWarning,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    onClick = {
+                                        viewModel.cancelGlobalAutoStop()
+                                        showAutoStopDialog = false
+                                        uiScope.launch { snackbarHostState.showSnackbar("Đã hủy hẹn giờ tự tắt") }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                ) {
+                                    Text("Hủy", color = MinimalDarkTokens.AccentDanger, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        "Tắt nhanh sau:",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MinimalDarkTokens.TextSecondary
+                    )
+                    val presetRows = listOf(
+                        listOf("30 phút" to 30, "1 giờ" to 60, "2 giờ" to 120),
+                        listOf("4 giờ" to 240, "6 giờ" to 360, "8 giờ" to 480)
+                    )
+                    presetRows.forEach { rowPresets ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowPresets.forEach { (label, mins) ->
+                                Surface(
+                                    onClick = {
+                                        viewModel.scheduleStopAllAfterMinutes(mins)
+                                        val clock = AutoStopTimeCalculator.formatClockTime(
+                                            AutoStopTimeCalculator.computeStopAtFromMinutes(System.currentTimeMillis(), mins)
+                                        )
+                                        showAutoStopDialog = false
+                                        uiScope.launch {
+                                            snackbarHostState.showSnackbar("Đã hẹn tự tắt tất cả Box lúc $clock")
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MinimalDarkTokens.SurfaceCard,
+                                    border = BorderStroke(1.dp, MinimalDarkTokens.BorderHairline),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(vertical = 9.dp)
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MinimalDarkTokens.TextPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = MinimalDarkTokens.BorderHairline)
+
+                    Text(
+                        "Hoặc tắt đúng giờ (24h):",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MinimalDarkTokens.TextSecondary
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OutlinedTextField(
+                            value = hourInput,
+                            onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) hourInput = it },
+                            label = { Text("Giờ") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(":", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MinimalDarkTokens.TextSecondary)
+                        OutlinedTextField(
+                            value = minuteInput,
+                            onValueChange = { if (it.length <= 2 && it.all(Char::isDigit)) minuteInput = it },
+                            label = { Text("Phút") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MinimalDarkTokens.AccentPrimaryStrong,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    onClick = {
+                        val h = (hourInput.toIntOrNull() ?: 0).coerceIn(0, 23)
+                        val m = (minuteInput.toIntOrNull() ?: 0).coerceIn(0, 59)
+                        viewModel.scheduleStopAllAtClock(h, m)
+                        showAutoStopDialog = false
+                        uiScope.launch {
+                            snackbarHostState.showSnackbar(
+                                String.format("Đã hẹn tự tắt tất cả Box lúc %02d:%02d", h, m)
+                            )
+                        }
+                    }
+                ) { Text("Đặt theo giờ") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAutoStopDialog = false }) { Text("Đóng") }
             }
         )
     }
@@ -853,8 +1032,12 @@ private fun CommandSummaryCard(
     activeCount: Int,
     totalBoxes: Int,
     totalRamMb: Int,
+    globalStopAtMs: Long?,
+    nowMs: Long,
+    onOpenAutoStop: () -> Unit,
     onStopAll: () -> Unit
 ) {
+    val hasTimer = globalStopAtMs != null && globalStopAtMs > nowMs
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MinimalDarkTokens.SurfaceCard,
@@ -903,30 +1086,65 @@ private fun CommandSummaryCard(
                     }
                 }
 
-                if (activeCount > 0) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Surface(
-                        onClick = onStopAll,
+                        onClick = onOpenAutoStop,
                         shape = RoundedCornerShape(10.dp),
-                        color = MinimalDarkTokens.AccentDangerStrong.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, MinimalDarkTokens.AccentDanger.copy(alpha = 0.4f))
+                        color = if (hasTimer) Color(0xFF231D13) else MinimalDarkTokens.SurfaceElevated,
+                        border = BorderStroke(
+                            1.dp,
+                            if (hasTimer) MinimalDarkTokens.AccentWarning.copy(alpha = 0.55f) else MinimalDarkTokens.BorderHairline
+                        )
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
                         ) {
                             Icon(
-                                Icons.Default.Stop,
+                                Icons.Default.Timer,
                                 contentDescription = null,
-                                tint = MinimalDarkTokens.AccentDanger,
+                                tint = if (hasTimer) MinimalDarkTokens.AccentWarning else MinimalDarkTokens.AccentPrimary,
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                "Tắt hết",
+                                text = if (hasTimer && globalStopAtMs != null) {
+                                    "${AutoStopTimeCalculator.formatClockTime(globalStopAtMs)} (${AutoStopTimeCalculator.formatRemaining(nowMs, globalStopAtMs)})"
+                                } else {
+                                    "Hẹn tắt"
+                                },
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = MinimalDarkTokens.AccentDanger
+                                color = if (hasTimer) MinimalDarkTokens.AccentWarning else MinimalDarkTokens.TextPrimary
                             )
+                        }
+                    }
+
+                    if (activeCount > 0) {
+                        Surface(
+                            onClick = onStopAll,
+                            shape = RoundedCornerShape(10.dp),
+                            color = MinimalDarkTokens.AccentDangerStrong.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, MinimalDarkTokens.AccentDanger.copy(alpha = 0.4f))
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Stop,
+                                    contentDescription = null,
+                                    tint = MinimalDarkTokens.AccentDanger,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    "Tắt hết",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MinimalDarkTokens.AccentDanger
+                                )
+                            }
                         }
                     }
                 }

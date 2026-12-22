@@ -36,6 +36,8 @@ abstract class BoxRunnerService : Service() {
     companion object {
         const val ACTION_START_BOX = "com.j2me.multibox.ACTION_START_BOX"
         const val ACTION_STOP_BOX = "com.j2me.multibox.ACTION_STOP_BOX"
+        const val ACTION_STOP_BOX_BY_ID = "com.j2me.multibox.ACTION_STOP_BOX_BY_ID"
+        const val ACTION_STOP_ALL_BOXES = "com.j2me.multibox.ACTION_STOP_ALL_BOXES"
         const val ACTION_STATUS_BROADCAST = "com.j2me.multibox.BOX_STATUS"
         const val ACTION_REQUEST_STATUS_SYNC = "com.j2me.multibox.REQUEST_STATUS_SYNC"
         const val EXTRA_BOX_ID = "extra_box_id"
@@ -80,10 +82,24 @@ abstract class BoxRunnerService : Service() {
 
     private val syncReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != ACTION_REQUEST_STATUS_SYNC) return
-            val activeId = currentBoxId ?: return
-            if (currentStatus != BoxStatus.OFFLINE) {
-                broadcastStatus(activeId, currentStatus)
+            when (intent?.action) {
+                ACTION_REQUEST_STATUS_SYNC -> {
+                    val activeId = currentBoxId ?: return
+                    if (currentStatus != BoxStatus.OFFLINE) {
+                        broadcastStatus(activeId, currentStatus)
+                    }
+                }
+                ACTION_STOP_BOX_BY_ID -> {
+                    val targetId = intent.getStringExtra(EXTRA_BOX_ID) ?: return
+                    if (targetId == currentBoxId) {
+                        stopBoxAndSelf()
+                    }
+                }
+                ACTION_STOP_ALL_BOXES -> {
+                    if (currentBoxId != null) {
+                        stopBoxAndSelf()
+                    }
+                }
             }
         }
     }
@@ -91,7 +107,11 @@ abstract class BoxRunnerService : Service() {
     override fun onCreate() {
         super.onCreate()
         activeService = this
-        val filter = IntentFilter(ACTION_REQUEST_STATUS_SYNC)
+        val filter = IntentFilter().apply {
+            addAction(ACTION_REQUEST_STATUS_SYNC)
+            addAction(ACTION_STOP_BOX_BY_ID)
+            addAction(ACTION_STOP_ALL_BOXES)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(syncReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {

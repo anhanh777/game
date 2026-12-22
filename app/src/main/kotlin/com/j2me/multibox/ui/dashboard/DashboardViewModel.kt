@@ -20,6 +20,8 @@ import com.j2me.multibox.ipc.BoxStatus
 import com.j2me.multibox.macro.MacroStep
 import com.j2me.multibox.security.AccountVault
 import com.j2me.multibox.security.KeystoreCrypto
+import com.j2me.multibox.service.AutoStopScheduler
+import com.j2me.multibox.service.AutoStopTimeCalculator
 import com.j2me.multibox.service.BoxRunnerService
 import com.j2me.multibox.storage.BoxStorageManager
 import com.j2me.multibox.ui.box.BoxActivity
@@ -48,6 +50,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     private val storage = BoxStorageManager(application.filesDir)
     private val slotManager = BoxSlotManager(maxSlots = 8)
     private val vault = AccountVault(db.accountDao(), KeystoreCrypto())
+    private val autoStopScheduler = AutoStopScheduler(application)
 
     private val runtimeMap = MutableStateFlow<Map<String, BoxRuntimeInfo>>(emptyMap())
     private val _errorMessage = MutableStateFlow<String?>(null)
@@ -56,6 +59,8 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     val loadingMessage: StateFlow<String?> = _loadingMessage
     private val _batteryOptimizationIgnored = MutableStateFlow(true)
     val batteryOptimizationIgnored: StateFlow<Boolean> = _batteryOptimizationIgnored
+    private val _globalStopAtMs = MutableStateFlow<Long?>(null)
+    val globalStopAtMs: StateFlow<Long?> = _globalStopAtMs
 
     val games: StateFlow<List<GameEntity>> = db.gameDao().observeGames()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -84,27 +89,36 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != BoxRunnerService.ACTION_STATUS_BROADCAST) return
-            val boxId = intent.getStringExtra(BoxRunnerService.EXTRA_BOX_ID) ?: return
-            val slot = intent.getIntExtra(BoxRunnerService.EXTRA_SLOT, 0)
-            val statusName = intent.getStringExtra(BoxRunnerService.EXTRA_STATUS) ?: return
-            val memMb = intent.getIntExtra(BoxRunnerService.EXTRA_MEMORY_MB, 0)
-            val status = runCatching { BoxStatus.valueOf(statusName) }.getOrDefault(BoxStatus.OFFLINE)
+            when (intent?.action) {
+                AutoStopScheduler.ACTION_TIMERS_CHANGED -> {
+                    refreshAutoStopTimer()
+                }
+                BoxRunnerService.ACTION_STATUS_BROADCAST -> {
+                    val boxId = intent.getStringExtra(BoxRunnerService.EXTRA_BOX_ID) ?: return
+                    val slot = intent.getIntExtra(BoxRunnerService.EXTRA_SLOT, 0)
+                    val statusName = intent.getStringExtra(BoxRunnerService.EXTRA_STATUS) ?: return
+                    val memMb = intent.getIntExtra(BoxRunnerService.EXTRA_MEMORY_MB, 0)
+                    val status = runCatching { BoxStatus.valueOf(statusName) }.getOrDefault(BoxStatus.OFFLINE)
 
-            if (status == BoxStatus.OFFLINE) {
-                slotManager.releaseSlot(boxId)
-            } else if (slot in 1..8) {
-                slotManager.restoreSlot(boxId, slot)
-            }
+                    if (status == BoxStatus.OFFLINE) {
+                        slotManager.releaseSlot(boxId)
+                    } else if (slot in 1..8) {
+                        slotManager.restoreSlot(boxId, slot)
+                    }
 
-            runtimeMap.value = runtimeMap.value.toMutableMap().apply {
-                put(boxId, BoxRuntimeInfo(boxId, slot, status, memMb))
+                    runtimeMap.value = runtimeMap.value.toMutableMap().apply {
+                        put(boxId, BoxRuntimeInfo(boxId, slot, status, memMb))
+                    }
+                }
             }
         }
     }
 
     init {
-        val filter = IntentFilter(BoxRunnerService.ACTION_STATUS_BROADCAST)
+        val filter = IntentFilter().apply {
+            addAction(BoxRunnerService.ACTION_STATUS_BROADCAST)
+            addAction(AutoStopScheduler.ACTION_TIMERS_CHANGED)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             application.registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
@@ -112,7 +126,29 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             application.registerReceiver(statusReceiver, filter)
         }
         refreshBatteryOptimizationState()
+        refreshAutoStopTimer()
         requestStatusSync()
+    }
+
+    fun refreshAutoStopTimer() {
+        _globalStopAtMs.value = autoStopScheduler.getActiveSchedules()[AutoStopScheduler.TARGET_ALL]
+    }
+
+    fun scheduleStopAllAfterMinutes(minutes: Int) {
+        val stopAt = AutoStopTimeCalculator.computeStopAtFromMinutes(System.currentTimeMillis(), minutes)
+        autoStopScheduler.scheduleStop(AutoStopScheduler.TARGET_ALL, stopAt)
+        _globalStopAtMs.value = stopAt
+    }
+
+    fun scheduleStopAllAtClock(hour: Int, minute: Int) {
+        val stopAt = AutoStopTimeCalculator.computeStopAtFromClockTime(System.currentTimeMillis(), hour, minute)
+        autoStopScheduler.scheduleStop(AutoStopScheduler.TARGET_ALL, stopAt)
+        _globalStopAtMs.value = stopAt
+    }
+
+    fun cancelGlobalAutoStop() {
+        autoStopScheduler.cancelStop(AutoStopScheduler.TARGET_ALL)
+        _globalStopAtMs.value = null
     }
 
     fun requestStatusSync() {
@@ -316,6 +352,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
         boxItems.value.forEach { slotManager.releaseSlot(it.box.boxId) }
         runtimeMap.value = emptyMap()
+        cancelGlobalAutoStop()
     }
 
     fun saveAccount(boxId: String, username: CharArray, password: CharArray, note: String) {

@@ -114,6 +114,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshBatteryOptimizationState()
+        viewModel.refreshAutoStopTimer()
         viewModel.requestStatusSync()
     }
 
