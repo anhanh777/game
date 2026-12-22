@@ -401,6 +401,34 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun launchBoxById(boxId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val box = db.boxDao().getBox(boxId)
+            if (box == null) {
+                _errorMessage.value = "Box này đã bị xóa hoặc không còn tồn tại."
+                return@launch
+            }
+            val game = db.gameDao().getGame(box.gameId)
+            if (game == null || game.jarPath.isBlank()) {
+                _errorMessage.value = "Không tìm thấy file game .jar của ${box.name}."
+                return@launch
+            }
+            val snapFile = storage.getBoxPaths(box.boxId).snapshotFile
+            val item = BoxUiItem(
+                box = box,
+                gameTitle = game.title,
+                jarPath = game.jarPath,
+                runtime = runtimeMap.value[box.boxId],
+                hasAccount = db.accountDao().getAccountByBoxId(box.boxId) != null,
+                snapshotPath = if (snapFile.exists()) snapFile.absolutePath else null,
+                isPinned = box.boxId in pinnedBoxIds.value
+            )
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                startAndZoomBox(item)
+            }
+        }
+    }
+
     fun startAndZoomBox(item: BoxUiItem) {
         val ctx = getApplication<Application>()
         val existingSlot = slotManager.getSlotForBox(item.box.boxId)

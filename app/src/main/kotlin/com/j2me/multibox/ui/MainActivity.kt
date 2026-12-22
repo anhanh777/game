@@ -30,10 +30,17 @@ import com.j2me.multibox.ui.theme.MinimalDarkTheme
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        const val ACTION_LAUNCH_BOX_SHORTCUT = "com.j2me.multibox.ACTION_LAUNCH_BOX_SHORTCUT"
+        const val EXTRA_SHORTCUT_BOX_ID = "extra_shortcut_box_id"
+    }
+
     private val viewModel: DashboardViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        handleShortcutIntent(intent)
 
         // Seamless Minimal Dark system bars
         window.statusBarColor = AndroidColor.parseColor("#13161F")
@@ -109,6 +116,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShortcutIntent(intent)
+    }
+
+    private fun handleShortcutIntent(intent: Intent?) {
+        if (intent?.action != ACTION_LAUNCH_BOX_SHORTCUT) return
+        val boxId = intent.getStringExtra(EXTRA_SHORTCUT_BOX_ID) ?: return
+        intent.action = null
+        viewModel.launchBoxById(boxId)
     }
 
     override fun onResume() {

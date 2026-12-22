@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddToHomeScreen
 import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -88,6 +89,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -121,6 +123,7 @@ fun DashboardScreen(
     val globalStopAtMs by viewModel.globalStopAtMs.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     var showCreateBoxDialog by remember { mutableStateOf(false) }
     var showGamesManagerDialog by remember { mutableStateOf(false) }
@@ -369,6 +372,17 @@ fun DashboardScreen(
                             onZoomIn = { viewModel.startAndZoomBox(item) },
                             onStop = { stoppingBox = item },
                             onTogglePin = { viewModel.togglePinBox(item.box.boxId) },
+                            onAddShortcut = {
+                                val res = BoxShortcutHelper.pinBoxShortcut(context, item.box.boxId, item.box.name)
+                                uiScope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        res.fold(
+                                            onSuccess = { "Đã tạo lối tắt \"${item.box.name}\" ra màn hình chính" },
+                                            onFailure = { it.message ?: "Không thể tạo lối tắt" }
+                                        )
+                                    )
+                                }
+                            },
                             onRename = { renamingBox = item },
                             onClone = { cloningBox = item },
                             onDelete = { deletingBox = item },
@@ -1411,6 +1425,7 @@ private fun BoxCard(
     onZoomIn: () -> Unit,
     onStop: () -> Unit,
     onTogglePin: () -> Unit,
+    onAddShortcut: () -> Unit,
     onRename: () -> Unit,
     onClone: () -> Unit,
     onDelete: () -> Unit,
@@ -1588,7 +1603,7 @@ private fun BoxCard(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    IconButton(onClick = onTogglePin, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = onTogglePin, modifier = Modifier.size(30.dp)) {
                         Icon(
                             Icons.Default.PushPin,
                             contentDescription = if (item.isPinned) "Bỏ ghim" else "Ghim lên đầu",
@@ -1596,7 +1611,15 @@ private fun BoxCard(
                             modifier = Modifier.size(16.dp)
                         )
                     }
-                    IconButton(onClick = onOpenAccount, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = onAddShortcut, modifier = Modifier.size(30.dp)) {
+                        Icon(
+                            Icons.Default.AddToHomeScreen,
+                            contentDescription = "Tạo lối tắt màn hình chính",
+                            tint = MinimalDarkTokens.TextSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    IconButton(onClick = onOpenAccount, modifier = Modifier.size(30.dp)) {
                         Icon(
                             Icons.Default.Key,
                             contentDescription = "Tài khoản",
