@@ -1,6 +1,9 @@
 package com.j2me.multibox.ui.dashboard
 
+import android.app.ActivityManager
 import android.app.Application
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -9,14 +12,18 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.OpenableColumns
+import androidx.core.app.NotificationCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.j2me.multibox.MultiBoxApp
 import com.j2me.multibox.data.db.AppDatabase
 import com.j2me.multibox.data.db.BoxEntity
 import com.j2me.multibox.data.db.GameEntity
 import com.j2me.multibox.ipc.BoxRuntimeInfo
 import com.j2me.multibox.ipc.BoxSlotManager
 import com.j2me.multibox.ipc.BoxStatus
+import com.j2me.multibox.ipc.RunningTabInfo
+import com.j2me.multibox.ipc.RunningTabsRegistry
 import com.j2me.multibox.macro.MacroStep
 import com.j2me.multibox.security.AccountVault
 import com.j2me.multibox.security.KeystoreCrypto
@@ -24,8 +31,10 @@ import com.j2me.multibox.service.AutoStopScheduler
 import com.j2me.multibox.service.AutoStopTimeCalculator
 import com.j2me.multibox.service.BoxRunnerService
 import com.j2me.multibox.storage.BoxStorageManager
+import com.j2me.multibox.ui.MainActivity
 import com.j2me.multibox.ui.box.BoxActivity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +43,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class BoxUiItem(
     val box: BoxEntity,
@@ -41,7 +51,8 @@ data class BoxUiItem(
     val jarPath: String,
     val runtime: BoxRuntimeInfo?,
     val hasAccount: Boolean,
-    val snapshotPath: String?
+    val snapshotPath: String?,
+    val isPinned: Boolean = false
 )
 
 class DashboardViewModel(application: Application) : AndroidViewModel(application) {
@@ -51,8 +62,13 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     private val slotManager = BoxSlotManager(maxSlots = 8)
     private val vault = AccountVault(db.accountDao(), KeystoreCrypto())
     private val autoStopScheduler = AutoStopScheduler(application)
+    private val uiPrefs = application.getSharedPreferences("multibox_ui_prefs", Context.MODE_PRIVATE)
+    private val intentionallyStoppedIds = ConcurrentHashMap.newKeySet<String>()
 
     private val runtimeMap = MutableStateFlow<Map<String, BoxRuntimeInfo>>(emptyMap())
+    private val pinnedBoxIds = MutableStateFlow<Set<String>>(
+        uiPrefs.getStringSet("pinned_box_ids", emptySet())?.toSet() ?: emptySet()
+    )
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage
     private val _loadingMessage = MutableStateFlow<String?>(null)
@@ -69,8 +85,9 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         db.boxDao().observeBoxes(),
         db.gameDao().observeGames(),
         db.accountDao().observeAllAccounts(),
-        runtimeMap
-    ) { boxes, gamesList, accounts, runtimes ->
+        runtimeMap,
+        pinnedBoxIds
+    ) { boxes, gamesList, accounts, runtimes, pinned ->
         val gameById = gamesList.associateBy { it.gameId }
         val accountBoxIds = accounts.map { it.boxId }.toSet()
         boxes.map { box ->
@@ -82,9 +99,10 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 jarPath = game?.jarPath ?: "",
                 runtime = runtimes[box.boxId],
                 hasAccount = box.boxId in accountBoxIds,
-                snapshotPath = if (snapFile.exists()) snapFile.absolutePath else null
+                snapshotPath = if (snapFile.exists()) snapFile.absolutePath else null,
+                isPinned = box.boxId in pinned
             )
-        }
+        }.sortedByDescending { it.isPinned }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val statusReceiver = object : BroadcastReceiver() {
@@ -98,6 +116,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     val slot = intent.getIntExtra(BoxRunnerService.EXTRA_SLOT, 0)
                     val statusName = intent.getStringExtra(BoxRunnerService.EXTRA_STATUS) ?: return
                     val memMb = intent.getIntExtra(BoxRunnerService.EXTRA_MEMORY_MB, 0)
+                    val startedAtMs = intent.getLongExtra(BoxRunnerService.EXTRA_STARTED_AT_MS, 0L)
                     val status = runCatching { BoxStatus.valueOf(statusName) }.getOrDefault(BoxStatus.OFFLINE)
 
                     if (status == BoxStatus.OFFLINE) {
@@ -106,9 +125,13 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                         slotManager.restoreSlot(boxId, slot)
                     }
 
+                    val existingStart = runtimeMap.value[boxId]?.startedAtMs ?: 0L
+                    val resolvedStart = if (status == BoxStatus.OFFLINE) 0L else if (startedAtMs > 0L) startedAtMs else existingStart
+
                     runtimeMap.value = runtimeMap.value.toMutableMap().apply {
-                        put(boxId, BoxRuntimeInfo(boxId, slot, status, memMb))
+                        put(boxId, BoxRuntimeInfo(boxId, slot, status, memMb, resolvedStart))
                     }
+                    syncRunningTabsRegistry()
                 }
             }
         }
@@ -128,6 +151,106 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         refreshBatteryOptimizationState()
         refreshAutoStopTimer()
         requestStatusSync()
+        startProcessHealthMonitor()
+    }
+
+    fun togglePinBox(boxId: String) {
+        val updated = pinnedBoxIds.value.toMutableSet().apply {
+            if (!add(boxId)) remove(boxId)
+        }
+        pinnedBoxIds.value = updated
+        uiPrefs.edit().putStringSet("pinned_box_ids", updated).apply()
+    }
+
+    private fun syncRunningTabsRegistry(extraTab: RunningTabInfo? = null) {
+        val ctx = getApplication<Application>()
+        val itemsById = boxItems.value.associateBy { it.box.boxId }
+        val activeMap = LinkedHashMap<String, RunningTabInfo>()
+        runtimeMap.value.forEach { (boxId, info) ->
+            if (info.status != BoxStatus.OFFLINE && info.slot in 1..8) {
+                val item = itemsById[boxId]
+                activeMap[boxId] = RunningTabInfo(
+                    boxId = boxId,
+                    name = item?.box?.name ?: "Box ${info.slot}",
+                    slot = info.slot,
+                    jarPath = item?.jarPath ?: ""
+                )
+            }
+        }
+        if (extraTab != null) {
+            activeMap[extraTab.boxId] = extraTab
+        }
+        RunningTabsRegistry.saveTabs(ctx.filesDir, activeMap.values.toList())
+        ctx.sendBroadcast(
+            Intent(RunningTabsRegistry.ACTION_RUNNING_TABS_UPDATED).apply {
+                setPackage(ctx.packageName)
+            }
+        )
+    }
+
+    private fun startProcessHealthMonitor() {
+        viewModelScope.launch(Dispatchers.Default) {
+            while (true) {
+                delay(15_000L)
+                val snapshot = runtimeMap.value
+                val activeEntries = snapshot.filterValues { it.status != BoxStatus.OFFLINE && it.slot in 1..8 }
+                if (activeEntries.isEmpty()) continue
+
+                val ctx = getApplication<Application>()
+                val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: continue
+                val aliveProcesses = am.runningAppProcesses?.map { it.processName }?.toSet() ?: continue
+                val now = System.currentTimeMillis()
+                val itemsById = boxItems.value.associateBy { it.box.boxId }
+                var changed = false
+                val updatedMap = snapshot.toMutableMap()
+
+                for ((boxId, info) in activeEntries) {
+                    val elapsed = if (info.startedAtMs > 0L) now - info.startedAtMs else now - info.lastUpdatedMs
+                    if (elapsed < 12_000L) continue
+
+                    val expectedProc = "${ctx.packageName}:box_${info.slot}"
+                    if (expectedProc !in aliveProcesses) {
+                        slotManager.releaseSlot(boxId)
+                        updatedMap[boxId] = info.copy(status = BoxStatus.OFFLINE, startedAtMs = 0L)
+                        changed = true
+
+                        if (!intentionallyStoppedIds.remove(boxId)) {
+                            val boxName = itemsById[boxId]?.box?.name ?: "Box #${info.slot}"
+                            sendUnexpectedKillAlert(boxName, info.slot)
+                        }
+                    }
+                }
+
+                if (changed) {
+                    runtimeMap.value = updatedMap
+                    syncRunningTabsRegistry()
+                }
+            }
+        }
+    }
+
+    private fun sendUnexpectedKillAlert(boxName: String, slot: Int) {
+        val ctx = getApplication<Application>()
+        val openAppIntent = Intent(ctx, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val pi = PendingIntent.getActivity(
+            ctx,
+            3000 + slot,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(ctx, MultiBoxApp.CHANNEL_BOX_HEALTH_ALERT)
+            .setContentTitle("⚠ Box bị tắt đột ngột: $boxName")
+            .setContentText("Android đã dừng tiến trình :box_$slot (thiếu RAM hoặc tối ưu pin). Bấm để mở lại.")
+            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        nm?.notify(3000 + slot, notification)
     }
 
     fun refreshAutoStopTimer() {
@@ -286,6 +409,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             _errorMessage.value = "Đã đạt giới hạn tối đa 8 Box chạy cùng lúc."
             return
         }
+        intentionallyStoppedIds.remove(item.box.boxId)
 
         viewModelScope.launch(Dispatchers.IO) {
             _loadingMessage.value = "Đang mở ${item.box.name}..."
@@ -323,6 +447,14 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                         putExtra(BoxRunnerService.EXTRA_SLOT, slot)
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
+                    syncRunningTabsRegistry(
+                        extraTab = RunningTabInfo(
+                            boxId = item.box.boxId,
+                            name = item.box.name,
+                            slot = slot,
+                            jarPath = item.jarPath
+                        )
+                    )
                     ctx.startActivity(activityIntent)
                 }
             } catch (e: Throwable) {
@@ -336,22 +468,29 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun stopBox(boxId: String) {
         val slot = slotManager.getSlotForBox(boxId) ?: return
+        intentionallyStoppedIds.add(boxId)
         val ctx = getApplication<Application>()
         val stopIntent = Intent(ctx, BoxRunnerService.serviceClassForSlot(slot)).apply {
             action = BoxRunnerService.ACTION_STOP_BOX
         }
         ctx.startService(stopIntent)
         slotManager.releaseSlot(boxId)
+        runtimeMap.value = runtimeMap.value.toMutableMap().apply {
+            this[boxId]?.let { put(boxId, it.copy(status = BoxStatus.OFFLINE, startedAtMs = 0L)) }
+        }
+        syncRunningTabsRegistry()
     }
 
     fun stopAllBoxes() {
         val ctx = getApplication<Application>()
+        runtimeMap.value.keys.forEach { intentionallyStoppedIds.add(it) }
         for (slot in 1..8) {
             val intent = Intent(ctx, BoxRunnerService.serviceClassForSlot(slot))
             runCatching { ctx.stopService(intent) }
         }
         boxItems.value.forEach { slotManager.releaseSlot(it.box.boxId) }
         runtimeMap.value = emptyMap()
+        syncRunningTabsRegistry()
         cancelGlobalAutoStop()
     }
 

@@ -48,4 +48,12 @@ class AutoStopTimeCalculatorTest {
         assertEquals("1h 15p", AutoStopTimeCalculator.formatRemaining(now, now + 75 * 60_000L))
         assertEquals("< 1p", AutoStopTimeCalculator.formatRemaining(now, now))
     }
+
+    @Test
+    fun test_format_uptime_handles_minutes_and_hours() {
+        val start = 1_000_000L
+        assertEquals("< 1p", AutoStopTimeCalculator.formatUptime(start + 20_000L, start))
+        assertEquals("25p", AutoStopTimeCalculator.formatUptime(start + 25 * 60_000L, start))
+        assertEquals("2h 10p", AutoStopTimeCalculator.formatUptime(start + 130 * 60_000L, start))
+    }
 }

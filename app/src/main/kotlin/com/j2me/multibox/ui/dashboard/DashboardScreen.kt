@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.UploadFile
@@ -132,12 +133,11 @@ fun DashboardScreen(
     var deletingBox by remember { mutableStateOf<BoxUiItem?>(null) }
     var cloningBox by remember { mutableStateOf<BoxUiItem?>(null) }
 
-    LaunchedEffect(globalStopAtMs) {
-        while (globalStopAtMs != null) {
+    LaunchedEffect(globalStopAtMs, activeCount) {
+        while (globalStopAtMs != null || activeCount > 0) {
             nowMs = System.currentTimeMillis()
-            if (nowMs >= (globalStopAtMs ?: 0L)) {
+            if (globalStopAtMs != null && nowMs >= (globalStopAtMs ?: 0L)) {
                 viewModel.refreshAutoStopTimer()
-                break
             }
             delay(15_000L)
         }
@@ -365,8 +365,10 @@ fun DashboardScreen(
                     items(filteredBoxes, key = { it.box.boxId }) { item ->
                         BoxCard(
                             item = item,
+                            nowMs = nowMs,
                             onZoomIn = { viewModel.startAndZoomBox(item) },
                             onStop = { stoppingBox = item },
+                            onTogglePin = { viewModel.togglePinBox(item.box.boxId) },
                             onRename = { renamingBox = item },
                             onClone = { cloningBox = item },
                             onDelete = { deletingBox = item },
@@ -1405,8 +1407,10 @@ private fun BoxThumbnail(
 @Composable
 private fun BoxCard(
     item: BoxUiItem,
+    nowMs: Long,
     onZoomIn: () -> Unit,
     onStop: () -> Unit,
+    onTogglePin: () -> Unit,
     onRename: () -> Unit,
     onClone: () -> Unit,
     onDelete: () -> Unit,
@@ -1417,6 +1421,11 @@ private fun BoxCard(
     val statusLabel = statusLabelFor(status)
     val isRunning = status != BoxStatus.OFFLINE
     val isOnline = status == BoxStatus.ONLINE_FOREGROUND || status == BoxStatus.ONLINE_HEADLESS
+    val uptimeText = if (isRunning && (item.runtime?.startedAtMs ?: 0L) > 0L) {
+        " · Treo ${AutoStopTimeCalculator.formatUptime(nowMs, item.runtime!!.startedAtMs)}"
+    } else {
+        ""
+    }
 
     Card(
         modifier = Modifier
@@ -1459,7 +1468,7 @@ private fun BoxCard(
                                 PulsingStatusDot(color = statusColor, active = isOnline)
                                 Spacer(Modifier.width(5.dp))
                                 Text(
-                                    text = if (isRunning) "$statusLabel · ${item.runtime?.memoryMb ?: 0}MB" else statusLabel,
+                                    text = if (isRunning) "$statusLabel · ${item.runtime?.memoryMb ?: 0}MB$uptimeText" else statusLabel,
                                     color = statusColor,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold
@@ -1475,14 +1484,27 @@ private fun BoxCard(
                         )
                     }
                     Spacer(Modifier.height(5.dp))
-                    Text(
-                        item.box.name,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 15.sp,
-                        color = MinimalDarkTokens.TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (item.isPinned) {
+                            Icon(
+                                Icons.Default.PushPin,
+                                contentDescription = "Đã ghim",
+                                tint = MinimalDarkTokens.AccentPrimary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                        Text(
+                            item.box.name,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.sp,
+                            color = MinimalDarkTokens.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Text(
                         text = item.box.note.ifBlank {
                             if (item.hasAccount) "Đã lưu tài khoản mã hóa" else "Chưa gắn tài khoản"
@@ -1566,6 +1588,14 @@ private fun BoxCard(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    IconButton(onClick = onTogglePin, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            Icons.Default.PushPin,
+                            contentDescription = if (item.isPinned) "Bỏ ghim" else "Ghim lên đầu",
+                            tint = if (item.isPinned) MinimalDarkTokens.AccentPrimary else MinimalDarkTokens.TextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                     IconButton(onClick = onOpenAccount, modifier = Modifier.size(32.dp)) {
                         Icon(
                             Icons.Default.Key,

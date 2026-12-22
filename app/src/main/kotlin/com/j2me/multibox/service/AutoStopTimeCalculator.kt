@@ -52,4 +52,17 @@ object AutoStopTimeCalculator {
             else -> "${mins}p"
         }
     }
+
+    fun formatUptime(nowMs: Long, startedAtMs: Long): String {
+        if (startedAtMs <= 0L || nowMs <= startedAtMs) return "< 1p"
+        val totalMinutes = ((nowMs - startedAtMs) / 60_000L).toInt()
+        if (totalMinutes <= 0) return "< 1p"
+        val hours = totalMinutes / 60
+        val mins = totalMinutes % 60
+        return when {
+            hours > 0 && mins > 0 -> "${hours}h ${mins}p"
+            hours > 0 -> "${hours}h"
+            else -> "${mins}p"
+        }
+    }
 }

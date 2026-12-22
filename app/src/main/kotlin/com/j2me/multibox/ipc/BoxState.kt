@@ -14,5 +14,6 @@ data class BoxRuntimeInfo(
     val slot: Int,
     val status: BoxStatus,
     val memoryMb: Int = 0,
+    val startedAtMs: Long = 0L,
     val lastUpdatedMs: Long = System.currentTimeMillis()
 )

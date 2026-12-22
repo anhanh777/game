@@ -46,6 +46,7 @@ abstract class BoxRunnerService : Service() {
         const val EXTRA_SLOT = "extra_slot"
         const val EXTRA_STATUS = "extra_status"
         const val EXTRA_MEMORY_MB = "extra_memory_mb"
+        const val EXTRA_STARTED_AT_MS = "extra_started_at_ms"
 
         // Process-local engine registry accessed by BoxActivity running in the same :box_N process
         @Volatile
@@ -79,6 +80,8 @@ abstract class BoxRunnerService : Service() {
     private var currentBoxName: String = ""
     @Volatile
     private var currentStatus: BoxStatus = BoxStatus.OFFLINE
+    @Volatile
+    private var startedAtMs: Long = 0L
 
     private val syncReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -208,6 +211,7 @@ abstract class BoxRunnerService : Service() {
 
     private fun bootEngine(boxId: String, boxName: String, jarPath: String) {
         currentBoxId = boxId
+        startedAtMs = System.currentTimeMillis()
         val storage = BoxStorageManager(filesDir)
         val rmsDir = storage.getRmsDir(boxId)
         val config = storage.loadConfig(boxId)
@@ -279,6 +283,7 @@ abstract class BoxRunnerService : Service() {
             putExtra(EXTRA_SLOT, slot)
             putExtra(EXTRA_STATUS, status.name)
             putExtra(EXTRA_MEMORY_MB, usedMb)
+            putExtra(EXTRA_STARTED_AT_MS, startedAtMs)
         }
         sendBroadcast(intent)
     }

@@ -14,6 +14,7 @@ class MultiBoxApp : Application() {
     companion object {
         const val CHANNEL_BOX_RUNNER = "box_runner_channel"
         const val CHANNEL_CAPTCHA_ALERT = "captcha_alert_channel"
+        const val CHANNEL_BOX_HEALTH_ALERT = "box_health_alert_channel"
     }
 
     override fun onCreate() {
@@ -51,8 +52,17 @@ class MultiBoxApp : Application() {
                 description = "Alerts when a box requires manual Captcha input."
             }
 
+            val healthChannel = NotificationChannel(
+                CHANNEL_BOX_HEALTH_ALERT,
+                "Cảnh báo Box bị tắt đột ngột",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Thông báo ngay khi Android tự tắt một Box đang treo ngầm."
+            }
+
             manager.createNotificationChannel(runnerChannel)
             manager.createNotificationChannel(captchaChannel)
+            manager.createNotificationChannel(healthChannel)
         }
     }
 }
