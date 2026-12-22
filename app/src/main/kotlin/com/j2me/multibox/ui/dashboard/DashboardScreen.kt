@@ -133,16 +133,6 @@ fun DashboardScreen(
     var deletingBox by remember { mutableStateOf<BoxUiItem?>(null) }
     var cloningBox by remember { mutableStateOf<BoxUiItem?>(null) }
 
-    LaunchedEffect(globalStopAtMs, activeCount) {
-        while (globalStopAtMs != null || activeCount > 0) {
-            nowMs = System.currentTimeMillis()
-            if (globalStopAtMs != null && nowMs >= (globalStopAtMs ?: 0L)) {
-                viewModel.refreshAutoStopTimer()
-            }
-            delay(15_000L)
-        }
-    }
-
     var selectedFilter by remember { mutableStateOf(BoxFilter.ALL) }
     var isGridView by remember { mutableStateOf(false) }
 
@@ -152,6 +142,16 @@ fun DashboardScreen(
     val activeCount = runningBoxes.size
     val totalRamMb = remember(runningBoxes) {
         runningBoxes.sumOf { it.runtime?.memoryMb ?: 0 }
+    }
+
+    LaunchedEffect(globalStopAtMs, activeCount) {
+        while (globalStopAtMs != null || activeCount > 0) {
+            nowMs = System.currentTimeMillis()
+            if (globalStopAtMs != null && nowMs >= (globalStopAtMs ?: 0L)) {
+                viewModel.refreshAutoStopTimer()
+            }
+            delay(15_000L)
+        }
     }
 
     val filteredBoxes = remember(boxes, selectedFilter) {
