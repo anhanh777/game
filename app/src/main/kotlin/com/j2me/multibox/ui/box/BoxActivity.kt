@@ -110,9 +110,10 @@ abstract class BoxActivity : MicroActivity() {
 
         super.onCreate(savedInstanceState)
 
-        // Keep MIDlet & network loop alive when minimized or screen turns off
+        // Keep MIDlet, Canvas paint ticks & network loop alive when minimized or screen turns off
         pauseDisabled = true
         keepAliveOnDestroy = true
+        javax.microedition.lcdui.Canvas.keepAliveInBackground = true
 
         attachOverlayControls()
 

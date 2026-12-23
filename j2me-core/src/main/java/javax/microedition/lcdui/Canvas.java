@@ -82,6 +82,8 @@ import ru.playsoftware.j2meloader.config.ShaderInfo;
 
 @SuppressWarnings({"WeakerAccess", "unused"})
 public abstract class Canvas extends Displayable {
+	public static volatile boolean keepAliveInBackground = false;
+
 	private static final String TAG = Canvas.class.getName();
 
 	public static final int KEY_POUND = 35;
@@ -912,10 +914,15 @@ public abstract class Canvas extends Displayable {
 		boolean isPending;
 
 		private int enqueued = 0;
+		private long lastBackgroundPaintMs = 0L;
 
 		@Override
 		public synchronized void process() {
-			if (!visible) {
+			if (!visible && !keepAliveInBackground) {
+				synchronized (clip) {
+					isPending = false;
+					clip.setEmpty();
+				}
 				return;
 			}
 			int l, t, r, b;
@@ -930,6 +937,17 @@ public abstract class Canvas extends Displayable {
 			if (l >= r || t >= b) {
 				return;
 			}
+			boolean hasValidSurface = surface != null && surface.isValid();
+			if (!hasValidSurface) {
+				// Minimized / screen-off: throttle offscreen paint() to 10 FPS (100ms)
+				// so NRO TDLT / Tan Sat / Auto-Skill hooks inside paint() keep attacking
+				// while keeping GPU rendering at 0 FPS to save battery.
+				long now = System.currentTimeMillis();
+				if (now - lastBackgroundPaintMs < 100L) {
+					return;
+				}
+				lastBackgroundPaintMs = now;
+			}
 			Graphics g = offscreen.getSingleGraphics();
 			g.reset(l, t, r, b);
 			try {
@@ -937,11 +955,11 @@ public abstract class Canvas extends Displayable {
 			} catch (Throwable e) {
 				Log.e(TAG, "Error in paint()", e);
 			}
+			if (!hasValidSurface) {
+				return;
+			}
 			synchronized (bufferLock) {
 				offscreen.copyTo(offscreenCopy);
-			}
-			if (surface == null || !surface.isValid()) {
-				return;
 			}
 			requestFlushToScreen();
 		}
@@ -1229,7 +1247,9 @@ public abstract class Canvas extends Displayable {
 			synchronized (surfaceLock) {
 				surface = null;
 			}
-			Display.postEvent(CanvasEvent.getInstance(Canvas.this, CanvasEvent.HIDE_NOTIFY));
+			if (!keepAliveInBackground) {
+				Display.postEvent(CanvasEvent.getInstance(Canvas.this, CanvasEvent.HIDE_NOTIFY));
+			}
 			if (fpsCounter != null) {
 				fpsCounter.stop();
 				overlayView.removeLayer(fpsCounter);
